@@ -19,7 +19,9 @@ This project is partially vibe-coded as I'm new to requests and stuff, but it's 
 
 @mention the bot, or say "hackastreak" in the pingword channel, and it'll react with :eyes_shaking: and send you a message only you can see explaining how to use it.
 
-Admins (set in `.env`) get usage stats on the bot's App Home tab: who's using it, how often, recent activity and linked accounts.
+Admins (set in `.env`) get usage stats on the bot's App Home tab: who's using it, how often, recent activity and linked accounts. Mentioning the bot does nothing for admins.
+
+Whenever the bot starts it DMs each admin the commit it's running, when it started, and some details about the host and database, and posts "alive again" in the pingword channel (change or disable that with `ALIVE_CHANNEL_ID`).
 
 All data comes from the [Hackatime API](https://hackatime.hackclub.com/api-docs/). Linked accounts and usage logs are kept in a local SQLite file.
 

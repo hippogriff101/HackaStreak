@@ -23,6 +23,12 @@ CREATE TABLE IF NOT EXISTS events (
     outcome    TEXT
 );
 CREATE INDEX IF NOT EXISTS events_ts ON events(ts);
+
+-- small bits of state kept between restarts, e.g. the last commit that ran
+CREATE TABLE IF NOT EXISTS meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT
+);
 """
 
 
@@ -56,6 +62,20 @@ def get_username(slack_id):
     with connect() as conn:
         row = conn.execute("SELECT username FROM users WHERE slack_id = ?", (slack_id,)).fetchone()
     return row["username"] if row else None
+
+
+def get_meta(key):
+    with connect() as conn:
+        row = conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+    return row["value"] if row else None
+
+
+def set_meta(key, value):
+    with connect() as conn:
+        conn.execute(
+            "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, value),
+        )
 
 
 def log_event(slack_id, kind, channel_id=None, detail=None, outcome=None):

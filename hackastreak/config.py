@@ -12,6 +12,9 @@ ADMIN_USER_IDS = {u.strip() for u in os.getenv("ADMIN_USER_IDS", "").split(",") 
 # Channel where saying "hackastreak" gets a reaction + help message
 PINGWORD_CHANNEL_ID = os.getenv("PINGWORD_CHANNEL_ID", "C0AJLGZ73NE")
 
+# Channel that gets an "alive again" message when the bot starts. Set it empty to turn that off
+ALIVE_CHANNEL_ID = os.getenv("ALIVE_CHANNEL_ID", PINGWORD_CHANNEL_ID)
+
 DB_PATH = os.getenv("DB_PATH", "hackastreak.db")
 
 LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO")
