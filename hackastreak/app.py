@@ -118,6 +118,8 @@ def send_help(client, event, kind):
 
 @app.event("app_mention")
 def on_mention(event, client):
+    if event.get("user") in config.ADMIN_USER_IDS:
+        return
     send_help(client, event, "mention")
 
 
