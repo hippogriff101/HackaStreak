@@ -1,0 +1,207 @@
+"""Channel streak reminders: who can turn them on, and sending them at set times of the day."""
+import logging
+import threading
+import time
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+import requests
+from slack_sdk.errors import SlackApiError
+
+from . import config, db, flaron, hackatime, startup
+
+log = logging.getLogger(__name__)
+
+LATE_SECONDS = 30 * 60  # skip a reminder that's later than this, e.g. after downtime
+GOAL_SECONDS = 15 * 60  # what Hackatime needs for a day to count
+
+# Slack errors that mean the bot can't post in that channel any more
+GONE = {"not_in_channel", "channel_not_found", "is_archived"}
+
+
+def is_admin(user_id):
+    return user_id in config.ADMIN_USER_IDS
+
+
+def can_enable(client, user_id, channel_id, private_hint=False):
+    """private_hint is True when Slack told us the command came from a private channel."""
+    if is_admin(user_id):
+        return True
+    channel = None
+    try:
+        channel = client.conversations_info(channel=channel_id)["channel"]
+    except SlackApiError as e:
+        # without groups:read, Slack won't tell us about private channels
+        if private_hint and e.response["error"] in ("channel_not_found", "missing_scope"):
+            return True
+        startup.alert(client, "channel_info", f"Couldn't look up <#{channel_id}>: `{e.response['error']}`")
+    if channel and channel.get("is_private"):
+        return private_hint
+
+    try:
+        managers = flaron.get_managers(channel_id)
+    except (requests.RequestException, ValueError) as e:
+        log.warning("Flaron lookup failed: %s", e)
+        startup.alert(client, "flaron", f"Flaron lookup failed for <#{channel_id}>, using the channel creator: `{e}`")
+        managers = []
+    if managers:
+        return user_id in managers
+    return bool(channel) and channel.get("creator") == user_id
+
+
+def enable(client, user_id, channel_id, private_hint=False):
+    """Turns reminders on and returns (outcome, message for the user)."""
+    if not db.get_username(user_id):
+        return "not_linked", "Link your Hackatime account first with `/hackastreak set <hackatime_username>`."
+    if db.get_reminder(channel_id, user_id):
+        return "already_on", f"Your reminders are already on in <#{channel_id}>."
+    if not can_enable(client, user_id, channel_id, private_hint):
+        return "not_allowed", "Only this channel's managers can turn on reminders here."
+    try:
+        tz = client.users_info(user=user_id)["user"]["tz"]
+        ZoneInfo(tz)
+    except (SlackApiError, KeyError, ValueError, TypeError) as e:
+        log.warning("Couldn't get timezone for %s: %s", user_id, e)
+        startup.alert(client, "timezone", f"Couldn't get <@{user_id}>'s timezone: `{e}`")
+        return "error", "Couldn't get your timezone from Slack, so reminders are still off. Try again later."
+    try:
+        # also proves the bot can post here
+        client.chat_postMessage(
+            channel=channel_id,
+            text=f"<@{user_id}> turned on streak reminders here, at {config.REMINDER_TIMES_TEXT} their time :fire:",
+        )
+    except SlackApiError as e:
+        if e.response["error"] in GONE:
+            return "not_in_channel", "I can't post there yet! Run `/invite @HackaStreak` in the channel, then try again."
+        startup.alert(client, "enable", f"Couldn't post in <#{channel_id}>: `{e.response['error']}`")
+        return "error", "Couldn't post in that channel, so reminders are still off. Try again later."
+    db.add_reminder(channel_id, user_id, tz)
+    return "ok", f"Reminders are on in <#{channel_id}>, at {config.REMINDER_TIMES_TEXT} your time."
+
+
+def due_slot(now):
+    """The reminder due at this local time, like '2026-12-28 18', or None."""
+    for hour in config.REMINDER_HOURS:
+        start = now.replace(hour=hour, minute=0, second=0, microsecond=0)
+        if 0 <= now.timestamp() - start.timestamp() < LATE_SECONDS:
+            return f"{now:%Y-%m-%d} {hour:02}"
+    return None
+
+
+def day_bounds(now):
+    """Local midnight at the start and end of the day."""
+    start = now.replace(hour=0, minute=0, second=0, microsecond=0, fold=0)
+    return start, start + timedelta(days=1)
+
+
+def get_streak(username):
+    code, data = hackatime.get_stats(username)
+    if code != 200:
+        raise RuntimeError(f"Hackatime returned {code} for {username}")
+    return int(data.get("streak", 0))
+
+
+def save_base_streak(row, now):
+    """Just after midnight today can't count yet, so save the streak to compare against later."""
+    today = f"{now:%Y-%m-%d}"
+    if now.hour != 0 or now.minute >= 14 or row["base_day"] == today:
+        return
+    try:
+        db.set_base_streak(row["channel_id"], row["slack_id"], today, get_streak(db.get_username(row["slack_id"])))
+    except (requests.RequestException, RuntimeError) as e:
+        # tried again next minute, and check_today copes without it
+        log.warning("Couldn't save the starting streak for %s: %s", row["slack_id"], e)
+
+
+def check_today(row, username, now):
+    """Returns (status, streak, seconds). status is 'done', 'needs_time' or 'not_counted'."""
+    today = f"{now:%Y-%m-%d}"
+    base = row["base_streak"] if row["base_day"] == today else None
+
+    # Hackatime's streak goes up once today counts
+    streak = get_streak(username)
+    if base is not None and streak > base:
+        return "done", streak, None
+
+    seconds = hackatime.get_seconds(username, day_bounds(now)[0], now)
+    if seconds < GOAL_SECONDS:
+        if base is None:
+            db.set_base_streak(row["channel_id"], row["slack_id"], today, streak)
+        return "needs_time", streak, seconds
+
+    # enough time, so see if Hackatime has counted it now
+    streak = get_streak(username)
+    # with no starting streak to compare to, any streak plus 15 minutes today is the best sign we have
+    if streak > (base or 0):
+        return "done", streak, seconds
+    return "not_counted", streak, seconds
+
+
+def reminder_text(slack_id, username, status, streak, seconds, left_seconds):
+    if status == "done":
+        return f"🔥 {username} kept their streak going: {streak} day{'' if streak == 1 else 's'}!"
+    if status == "not_counted":
+        return (
+            f"⏳ <@{slack_id}>, you've coded for 15 mins today but Hackatime hasn't counted it towards your streak yet. "
+            "Do a few more mins to be safe!"
+        )
+    mins = max(1, -(-int(GOAL_SECONDS - seconds) // 60))
+    hours = max(1, round(left_seconds / 3600))
+    goal = f"save your {streak} day streak" if streak else "start a new streak"
+    return (
+        f"⏳ <@{slack_id}>, {mins} more min{'' if mins == 1 else 's'} of coding to {goal}! "
+        f"About {hours}h left today."
+    )
+
+
+def send(client, row, now):
+    """Sends one reminder. Returns True if today's streak is done."""
+    username = db.get_username(row["slack_id"])
+    status, streak, seconds = check_today(row, username, now)
+    left = day_bounds(now)[1].timestamp() - now.timestamp()
+    client.chat_postMessage(
+        channel=row["channel_id"], text=reminder_text(row["slack_id"], username, status, streak, seconds, left)
+    )
+    return status == "done"
+
+
+def tick(client, utc_now=None):
+    utc_now = utc_now or datetime.now(timezone.utc)
+    failures = []
+    for row in db.get_reminders():
+        channel, user = row["channel_id"], row["slack_id"]
+        try:
+            now = utc_now.astimezone(ZoneInfo(row["tz"]))
+            save_base_streak(row, now)
+            slot = due_slot(now)
+            if not slot or row["last_slot"] == slot or row["done_day"] == slot[:10]:
+                continue
+            # saved before sending, so a crash can't make it post twice
+            db.mark_reminder(channel, user, slot)
+            if send(client, row, now):
+                db.mark_reminder(channel, user, slot, done_day=slot[:10])
+        except Exception as e:
+            log.exception("Reminder failed for %s in %s", user, channel)
+            reason = str(e)
+            if isinstance(e, SlackApiError):
+                reason = e.response["error"]
+                if reason in GONE:
+                    db.remove_reminder(channel, user)
+                    reason += ", so I turned it off"
+            failures.append(f"• <@{user}> in <#{channel}>: {reason}")
+    if failures:
+        startup.dm_admins(client, ":warning: *Reminders failed*\n" + "\n".join(failures)[:3000])
+
+
+def run(client):
+    while True:
+        try:
+            tick(client)
+        except Exception as e:
+            log.exception("Reminder check failed")
+            startup.alert(client, "tick", f"Reminder check failed: `{e}`")
+        time.sleep(60)
+
+
+def start(client):
+    threading.Thread(target=run, args=(client,), name="reminders", daemon=True).start()

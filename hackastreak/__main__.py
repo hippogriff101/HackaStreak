@@ -2,7 +2,7 @@ import logging
 
 from slack_bolt.adapter.socket_mode import SocketModeHandler
 
-from . import config, db, startup
+from . import config, db, reminders, startup
 from .app import app
 
 logging.basicConfig(
@@ -15,4 +15,5 @@ try:
     startup.announce(app.client)
 except Exception:
     logging.getLogger(__name__).exception("Startup announcement failed")
+reminders.start(app.client)
 SocketModeHandler(app, config.SLACK_APP_TOKEN).start()
