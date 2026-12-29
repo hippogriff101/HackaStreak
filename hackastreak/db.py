@@ -12,7 +12,7 @@ CREATE TABLE IF NOT EXISTS users (
 );
 
 -- one row per interaction with the bot
--- kind: lookup | self | set | mention | pingword | remind
+-- kind: lookup | self | set | mention | pingword | remind | help
 CREATE TABLE IF NOT EXISTS events (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     ts         INTEGER NOT NULL,
@@ -26,6 +26,7 @@ CREATE INDEX IF NOT EXISTS events_ts ON events(ts);
 
 -- people who get streak reminders in a channel
 -- last_slot is the last reminder sent, done_day is the last day we said they'd finished
+-- times is like "16:00,21:30", or NULL for the default times
 -- base_streak is what their streak was on base_day before that day counted
 CREATE TABLE IF NOT EXISTS reminders (
     channel_id TEXT NOT NULL,
@@ -35,6 +36,7 @@ CREATE TABLE IF NOT EXISTS reminders (
     done_day   TEXT,
     base_day   TEXT,
     base_streak INTEGER,
+    times      TEXT,
     PRIMARY KEY (channel_id, slack_id)
 );
 
@@ -61,6 +63,10 @@ def init():
     with connect() as conn:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.executescript(SCHEMA)
+        # added after the first release
+        columns = {r["name"] for r in conn.execute("PRAGMA table_info(reminders)")}
+        if "times" not in columns:
+            conn.execute("ALTER TABLE reminders ADD COLUMN times TEXT")
 
 
 def set_username(slack_id, username):
@@ -80,11 +86,19 @@ def get_username(slack_id):
     return row["username"] if row else None
 
 
-def add_reminder(channel_id, slack_id, tz):
+def add_reminder(channel_id, slack_id, tz, times=None, last_slot=None):
     with connect() as conn:
         conn.execute(
-            "INSERT OR IGNORE INTO reminders (channel_id, slack_id, tz) VALUES (?, ?, ?)",
-            (channel_id, slack_id, tz),
+            "INSERT OR IGNORE INTO reminders (channel_id, slack_id, tz, times, last_slot) VALUES (?, ?, ?, ?, ?)",
+            (channel_id, slack_id, tz, times, last_slot),
+        )
+
+
+def set_reminder_times(channel_id, slack_id, times, last_slot):
+    with connect() as conn:
+        conn.execute(
+            "UPDATE reminders SET times = ?, last_slot = COALESCE(?, last_slot) WHERE channel_id = ? AND slack_id = ?",
+            (times, last_slot, channel_id, slack_id),
         )
 
 
@@ -100,6 +114,13 @@ def get_reminder(channel_id, slack_id):
         return conn.execute(
             "SELECT * FROM reminders WHERE channel_id = ? AND slack_id = ?", (channel_id, slack_id)
         ).fetchone()
+
+
+def get_channel_reminders(channel_id):
+    with connect() as conn:
+        return conn.execute(
+            "SELECT * FROM reminders WHERE channel_id = ? ORDER BY slack_id", (channel_id,)
+        ).fetchall()
 
 
 def get_reminders(slack_id=None):

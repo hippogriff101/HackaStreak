@@ -12,7 +12,7 @@ features:
   slash_commands:
     - command: /hackastreak
       description: Check a Hackatime streak
-      usage_hint: "[username] | set [username] | remind on/off"
+      usage_hint: "[username] | set [username] | remind on/off | help"
       should_escape: false
 oauth_config:
   scopes:

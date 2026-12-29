@@ -1,5 +1,9 @@
 .env
-.git
+# just enough of git to tell which commit was built
+.git/*
+!.git/HEAD
+!.git/refs
+!.git/packed-refs
 __pycache__/
 older-stuff/
 *.db
