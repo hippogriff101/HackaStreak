@@ -1,10 +1,12 @@
-from . import db
+from . import config, db
 
 HELP_TEXT = (
     "*How to use HackaStreak* :fire:\n"
     "• `/hackastreak <username>` – see anyone's current <https://hackatime.hackclub.com|Hackatime> streak\n"
     "• `/hackastreak set <username>` – link your Hackatime username to your Slack account\n"
-    "• `/hackastreak` – once linked, shows your own streak\n\n"
+    "• `/hackastreak` – once linked, shows your own streak\n"
+    f"• `/hackastreak remind on` – channel managers can get reminders about their own streak in their channel, "
+    f"at {config.REMINDER_TIMES_TEXT}. `/hackastreak remind off` stops them\n\n"
     "Your Hackatime username is the one in your profile URL, e.g. `hackatime.hackclub.com/@freddie`. "
     "Private profiles can't be looked up."
 )
@@ -22,15 +24,47 @@ def lines(rows, fmt, empty="_nothing yet_"):
     return "\n".join(fmt(r) for r in rows) or empty
 
 
-def help_view():
-    return {"type": "home", "blocks": [section(HELP_TEXT)]}
+def reminder_blocks(rows, notice=None):
+    blocks = [{"type": "header", "text": {"type": "plain_text", "text": "Streak reminders"}}]
+    if notice:
+        blocks.append(section(notice))
+    blocks.append({
+        **section(f"Get reminders about your streak in a channel you manage, at {config.REMINDER_TIMES_TEXT} your time."),
+        "accessory": {
+            "type": "conversations_select",
+            "action_id": "remind_add",
+            "placeholder": {"type": "plain_text", "text": "Add a channel"},
+            "filter": {"include": ["public"]},
+        },
+    })
+    # Slack allows 100 blocks in a view
+    for r in rows[:50]:
+        blocks.append({
+            **section(f"<#{r['channel_id']}> – <@{r['slack_id']}>"),
+            "accessory": {
+                "type": "button",
+                "action_id": "remind_remove",
+                "value": f"{r['channel_id']}:{r['slack_id']}",
+                "text": {"type": "plain_text", "text": "Turn off"},
+            },
+        })
+    if len(rows) > 50:
+        blocks.append(section(f"_and {len(rows) - 50} more_"))
+    return blocks
 
 
-def admin_view():
+def user_view(user_id, notice=None):
+    blocks = reminder_blocks(db.get_reminders(user_id), notice)
+    return {"type": "home", "blocks": [*blocks, {"type": "divider"}, section(HELP_TEXT)]}
+
+
+def admin_view(notice=None):
     s = db.stats()
     peak = max((d["n"] for d in s["daily"]), default=1)
 
     blocks = [
+        *reminder_blocks(db.get_reminders(), notice),
+        {"type": "divider"},
         {"type": "header", "text": {"type": "plain_text", "text": "HackaStreak usage"}},
         {
             "type": "actions",

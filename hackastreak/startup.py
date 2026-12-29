@@ -45,6 +45,26 @@ def post(client, channel, text):
         log.warning("Couldn't post startup message to %s: %s", channel, e.response["error"])
 
 
+def dm_admins(client, text):
+    for admin in sorted(config.ADMIN_USER_IDS):
+        try:
+            post(client, admin, text)
+        except Exception:
+            log.exception("Couldn't DM admin %s", admin)
+
+
+_last_alert = {}
+
+
+def alert(client, key, text):
+    """DM the admins about a problem, at most once an hour for each kind."""
+    now = time.monotonic()
+    if key in _last_alert and now - _last_alert[key] < 3600:
+        return
+    _last_alert[key] = now
+    dm_admins(client, f":warning: {text}")
+
+
 def commit_text(commit, last_commit):
     if not commit:
         return "unknown"

@@ -5,7 +5,7 @@ import requests
 from slack_bolt import App
 from slack_sdk.errors import SlackApiError
 
-from . import config, db, hackatime, home
+from . import config, db, hackatime, home, reminders, startup
 
 log = logging.getLogger(__name__)
 
@@ -47,16 +47,42 @@ def streak_message(username, own=False):
     return status, "Couldn't reach the Hackatime API. Try again later."
 
 
+def remind_command(client, respond, command, args):
+    user_id = command["user_id"]
+    channel_id = command["channel_id"]
+    channel_name = command.get("channel_name", "")
+    action = args[0].lower() if len(args) == 1 else ""
+
+    if channel_id.startswith("D") or channel_name.startswith("mpdm-"):
+        outcome, msg = "bad_channel", "Reminders only work in channels."
+    elif action == "on":
+        outcome, msg = reminders.enable(client, user_id, channel_id, channel_name == "privategroup")
+    elif action == "off":
+        removed = db.remove_reminder(channel_id, user_id)
+        outcome = "off" if removed else "not_on"
+        msg = "Your reminders are off in this channel." if removed else "You don't have reminders on in this channel."
+    else:
+        state = "on" if db.get_reminder(channel_id, user_id) else "off"
+        outcome = "status"
+        msg = f"Your reminders are {state} here. Use `/hackastreak remind on` or `/hackastreak remind off`."
+    respond(msg)
+    db.log_event(user_id, "remind", channel_id, action or None, outcome)
+
+
 def clean_username(text):
     return text.strip().lstrip("@")
 
 
 @app.command("/hackastreak")
-def streak_command(ack, respond, command):
+def streak_command(ack, respond, command, client):
     ack()
     user_id = command["user_id"]
     channel_id = command.get("channel_id")
     args = command.get("text", "").split()
+
+    if args and args[0].lower() == "remind":
+        remind_command(client, respond, command, args[1:])
+        return
 
     if args and args[0].lower() == "set":
         if len(args) != 2:
@@ -138,8 +164,8 @@ def on_message(event, client, context):
         send_help(client, event, "pingword")
 
 
-def publish_home(client, user_id):
-    view = home.admin_view() if user_id in config.ADMIN_USER_IDS else home.help_view()
+def publish_home(client, user_id, notice=None):
+    view = home.admin_view(notice) if user_id in config.ADMIN_USER_IDS else home.user_view(user_id, notice)
     client.views_publish(user_id=user_id, view=view)
 
 
@@ -153,3 +179,33 @@ def on_home_opened(event, client):
 def on_home_refresh(ack, body, client):
     ack()
     publish_home(client, body["user"]["id"])
+
+
+@app.action("remind_add")
+def on_remind_add(ack, body, action, client):
+    ack()
+    user_id = body["user"]["id"]
+    channel_id = action.get("selected_conversation")
+    if not channel_id:
+        return
+    outcome, msg = reminders.enable(client, user_id, channel_id)
+    db.log_event(user_id, "remind", channel_id, "on", outcome)
+    publish_home(client, user_id, msg)
+
+
+@app.action("remind_remove")
+def on_remind_remove(ack, body, action, client):
+    ack()
+    user_id = body["user"]["id"]
+    channel_id, owner = action["value"].split(":")
+    if owner != user_id and user_id not in config.ADMIN_USER_IDS:
+        return
+    db.remove_reminder(channel_id, owner)
+    db.log_event(user_id, "remind", channel_id, "off", "off")
+    publish_home(client, user_id, f"Turned off reminders in <#{channel_id}>.")
+
+
+@app.error
+def on_error(error, client):
+    log.error("Something failed while handling a Slack event", exc_info=error)
+    startup.alert(client, "handler", f"Something failed while handling a Slack event: `{error}`")
