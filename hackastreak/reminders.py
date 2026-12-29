@@ -1,5 +1,6 @@
 """Channel streak reminders: who can turn them on, and sending them at set times of the day."""
 import logging
+import re
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -17,6 +18,41 @@ GOAL_SECONDS = 15 * 60  # what Hackatime needs for a day to count
 
 # Slack errors that mean the bot can't post in that channel any more
 GONE = {"not_in_channel", "channel_not_found", "is_archived"}
+
+
+def parse_times(text):
+    """Turns '16:00 9:30pm' into ['16:00', '21:30']. Raises ValueError with a message for the user."""
+    times = set()
+    for part in text.lower().replace(",", " ").split():
+        m = re.fullmatch(r"(\d{1,2})(?::(\d{2}))?(am|pm)?", part)
+        hour, minute = (int(m[1]), int(m[2] or 0)) if m else (99, 0)
+        if m and m[3]:
+            hour = hour % 12 + (12 if m[3] == "pm" else 0) if 1 <= hour <= 12 else 99
+        if hour > 23 or minute > 59:
+            raise ValueError(f"I don't understand the time `{part}`. Try something like `16:00` or `9:30pm`.")
+        times.add(f"{hour:02}:{minute:02}")
+    if not times:
+        raise ValueError("Pick at least one time.")
+    if len(times) > config.MAX_REMINDER_TIMES:
+        raise ValueError(f"You can pick up to {config.MAX_REMINDER_TIMES} times.")
+    return sorted(times)
+
+
+def row_times(row):
+    return row["times"].split(",") if row["times"] else list(config.REMINDER_TIMES)
+
+
+def times_text(times):
+    return " and ".join(filter(None, [", ".join(times[:-1]), times[-1]]))
+
+
+def current_slot(tz, times):
+    """Saved as already sent when times are picked, so one that's just passed doesn't go off straight away."""
+    return due_slot(datetime.now(ZoneInfo(tz)), times)
+
+
+def change_times(row, times):
+    db.set_reminder_times(row["channel_id"], row["slack_id"], ",".join(times), current_slot(row["tz"], times))
 
 
 def is_admin(user_id):
@@ -65,16 +101,23 @@ def find_username(user_id):
     return username
 
 
-def enable(client, user_id, channel_id, private_hint=False, actor=None):
+def enable(client, user_id, channel_id, private_hint=False, actor=None, times=None):
     """Turns reminders on and returns (outcome, message for whoever did it).
 
-    actor is the admin setting it up, if they're doing it for someone else.
+    actor is the admin setting it up, if they're doing it for someone else. times is None for the default times.
+    If reminders are already on, giving times changes them.
     """
     actor = actor or user_id
     own = actor == user_id
+    whose = "your" if own else f"<@{user_id}>'s"
+    at = f"at {times_text(times or list(config.REMINDER_TIMES))}"
+    row = db.get_reminder(channel_id, user_id)
+    if row and times and (own or is_admin(actor)):
+        change_times(row, times)
+        return "times_changed", f"Reminders in <#{channel_id}> are now {at} {whose} time."
     if not can_enable(client, actor, channel_id, private_hint):
         return "not_allowed", "Only this channel's managers can turn on reminders here."
-    if db.get_reminder(channel_id, user_id):
+    if row:
         return "already_on", f"{'Your' if own else f'<@{user_id}>'} reminders are already on in <#{channel_id}>."
     if not find_username(user_id):
         if own:
@@ -95,24 +138,24 @@ def enable(client, user_id, channel_id, private_hint=False, actor=None):
         client.chat_postMessage(
             channel=channel_id,
             text=f"<@{actor}> turned on streak reminders {'' if own else f'for <@{user_id}> '}here, "
-            f"at {config.REMINDER_TIMES_TEXT} their time :fire:",
+            f"{at} their time :fire:",
         )
     except SlackApiError as e:
         if e.response["error"] in GONE:
             return "not_in_channel", "I can't post there yet! Run `/invite @HackaStreak` in the channel, then try again."
         startup.alert(client, "enable", f"Couldn't post in <#{channel_id}>: `{e.response['error']}`")
         return "error", "Couldn't post in that channel, so reminders are still off. Try again later."
-    db.add_reminder(channel_id, user_id, tz)
-    whose = "your" if own else f"<@{user_id}>'s"
-    return "ok", f"Reminders are on in <#{channel_id}>, at {config.REMINDER_TIMES_TEXT} {whose} time."
+    db.add_reminder(channel_id, user_id, tz, ",".join(times) if times else None,
+                    current_slot(tz, times or config.REMINDER_TIMES))
+    return "ok", f"Reminders are on in <#{channel_id}>, {at} {whose} time."
 
 
-def due_slot(now):
-    """The reminder due at this local time, like '2026-12-28 18', or None."""
-    for hour in config.REMINDER_HOURS:
-        start = now.replace(hour=hour, minute=0, second=0, microsecond=0)
+def due_slot(now, times):
+    """The latest reminder due at this local time, like '2026-12-28 18:00', or None."""
+    for t in sorted(times, reverse=True):
+        start = now.replace(hour=int(t[:2]), minute=int(t[3:]), second=0, microsecond=0)
         if 0 <= now.timestamp() - start.timestamp() < LATE_SECONDS:
-            return f"{now:%Y-%m-%d} {hour:02}"
+            return f"{now:%Y-%m-%d} {t}"
     return None
 
 
@@ -229,7 +272,7 @@ def tick(client, utc_now=None):
         try:
             now = utc_now.astimezone(ZoneInfo(row["tz"]))
             save_base_streak(row, now)
-            slot = due_slot(now)
+            slot = due_slot(now, row_times(row))
             if not slot or row["last_slot"] == slot or row["done_day"] == slot[:10]:
                 continue
             # saved before sending, so a crash can't make it post twice

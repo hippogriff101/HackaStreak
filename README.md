@@ -17,12 +17,13 @@ This project is partially vibe-coded as I'm new to requests and stuff, but it's 
 | `/hackastreak set <username>` | Links your Hackatime username to your Slack account |
 | `/hackastreak` | Shows your own streak (once linked) |
 | `/hackastreak remind on` | Turns on reminders about your streak in a channel you manage |
+| `/hackastreak remind on 16:00 21:30` | Picks your own times, up to 3 a day |
 | `/hackastreak remind off` | Turns them off |
 | `/hackastreak help` | Shows how to use the bot |
 
 If a username is the same as a command, put an @ in front: `/hackastreak @help`.
 
-Reminders post at 12:00, 18:00 and 21:00 in your Slack timezone. Once Hackatime has counted today towards your streak, the next one says you kept your streak and the rest of that day's are skipped. You can also manage them from the bot's App Home tab. Invite the bot to the channel first. Channel managers come from [Flaron](https://github.com/sadeshmukh/flaron), falling back to the channel's creator.
+Reminders post at 12:00, 18:00 and 21:00 in your Slack timezone unless you pick your own times. Once Hackatime has counted today towards your streak, the next one says you kept your streak and the rest of that day's are skipped. You can also manage them from the bot's App Home tab. Invite the bot to the channel first. Channel managers come from [Flaron](https://github.com/sadeshmukh/flaron), falling back to the channel's creator.
 
 @mention the bot, or say "hackastreak" in the pingword channel, and it'll react with :eyes_shaking: and send you a message only you can see explaining how to use it.
 

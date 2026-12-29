@@ -51,12 +51,18 @@ def remind_command(client, respond, command, args):
     user_id = command["user_id"]
     channel_id = command["channel_id"]
     channel_name = command.get("channel_name", "")
-    action = args[0].lower() if len(args) == 1 else ""
+    action = args[0].lower() if args else ""
+    row = db.get_reminder(channel_id, user_id)
 
     if channel_id.startswith("D") or channel_name.startswith("mpdm-"):
         outcome, msg = "bad_channel", "Reminders only work in channels."
     elif action == "on":
-        outcome, msg = reminders.enable(client, user_id, channel_id, channel_name == "privategroup")
+        try:
+            times = reminders.parse_times(" ".join(args[1:])) if len(args) > 1 else None
+        except ValueError as e:
+            outcome, msg = "bad_times", str(e)
+        else:
+            outcome, msg = reminders.enable(client, user_id, channel_id, channel_name == "privategroup", times=times)
     elif action == "off":
         removed = db.remove_reminder(channel_id, user_id)
         outcome = "off" if removed else "not_on"
@@ -66,9 +72,12 @@ def remind_command(client, respond, command, args):
         outcome = "sent" if rows else "not_on"
         msg = reminders.send_now(client, rows) if rows else "Nobody has reminders on in this channel."
     else:
-        state = "on" if db.get_reminder(channel_id, user_id) else "off"
+        state = f"on here, at {reminders.times_text(reminders.row_times(row))} your time" if row else "off here"
         outcome = "status"
-        msg = f"Your reminders are {state} here. Use `/hackastreak remind on` or `/hackastreak remind off`."
+        msg = (
+            f"Your reminders are {state}. Use `/hackastreak remind on` or `/hackastreak remind off`, "
+            "or pick your own times with `/hackastreak remind on 16:00 21:30`."
+        )
     respond(msg)
     db.log_event(user_id, "remind", channel_id, action or None, outcome)
 
@@ -203,35 +212,73 @@ def on_remind_add(ack, body, action, client):
     publish_home(client, user_id, msg)
 
 
+def modal_times(ack, view):
+    """Acks a modal and returns the times picked in it, or shows an error and returns None."""
+    values = view["state"]["values"]
+    picked = [values[b]["value"].get("selected_time") for b in home.TIME_BLOCKS]
+    try:
+        times = reminders.parse_times(" ".join(t for t in picked if t))
+    except ValueError as e:
+        ack(response_action="errors", errors={home.TIME_BLOCKS[0]: str(e)})
+        return None
+    ack()
+    return times
+
+
+@app.view("remind_times_save")
+def on_remind_times_save(ack, body, view, client):
+    times = modal_times(ack, view)
+    if not times:
+        return
+    user_id = body["user"]["id"]
+    channel_id, owner = view["private_metadata"].split(":")
+    row = db.get_reminder(channel_id, owner)
+    if not row or (owner != user_id and not reminders.is_admin(user_id)):
+        return
+    reminders.change_times(row, times)
+    db.log_event(user_id, "remind", channel_id, "times", "ok")
+    publish_home(client, user_id, f"Reminders in <#{channel_id}> are now at {reminders.times_text(times)}.")
+
+
 @app.action("remind_admin_open")
 def on_remind_admin_open(ack, body, client):
     ack()
     if reminders.is_admin(body["user"]["id"]):
-        client.views_open(trigger_id=body["trigger_id"], view=home.REMIND_MODAL)
+        client.views_open(trigger_id=body["trigger_id"], view=home.setup_modal())
 
 
 @app.view("remind_admin_save")
 def on_remind_admin_save(ack, body, view, client):
-    ack()
+    times = modal_times(ack, view)
+    if not times:
+        return
     admin = body["user"]["id"]
     if not reminders.is_admin(admin):
         return
     values = view["state"]["values"]
     user_id = values["user"]["value"]["selected_user"]
     channel_id = values["channel"]["value"]["selected_conversation"]
-    outcome, msg = reminders.enable(client, user_id, channel_id, actor=admin)
+    outcome, msg = reminders.enable(client, user_id, channel_id, actor=admin, times=times)
     db.log_event(admin, "remind", channel_id, f"on for {user_id}", outcome)
     publish_home(client, admin, msg)
 
 
 @app.action("remind_menu")
 def on_remind_menu(ack, body, action, client):
-    """The menu admins get next to each reminder."""
+    """The menu next to each reminder. People can manage their own, admins can manage everyone's."""
     ack()
-    admin = body["user"]["id"]
-    if not reminders.is_admin(admin):
-        return
+    user_id = body["user"]["id"]
+    admin = reminders.is_admin(user_id)
     choice, channel_id, owner = action["selected_option"]["value"].split(":")
+    if not admin and (owner != user_id or choice not in ("times", "off")):
+        return
+    if choice == "times":
+        row = db.get_reminder(channel_id, owner)
+        if row:
+            client.views_open(trigger_id=body["trigger_id"], view=home.times_modal(row))
+        else:
+            publish_home(client, user_id, "Those reminders are already off.")
+        return
     if choice == "off":
         db.remove_reminder(channel_id, owner)
         msg = f"Turned off <@{owner}>'s reminders in <#{channel_id}>."
@@ -240,20 +287,8 @@ def on_remind_menu(ack, body, action, client):
         if choice == "now":
             rows = [r for r in rows if r["slack_id"] == owner]
         msg = reminders.send_now(client, rows)
-    db.log_event(admin, "remind", channel_id, choice, "ok")
-    publish_home(client, admin, msg)
-
-
-@app.action("remind_remove")
-def on_remind_remove(ack, body, action, client):
-    ack()
-    user_id = body["user"]["id"]
-    channel_id, owner = action["value"].split(":")
-    if owner != user_id and user_id not in config.ADMIN_USER_IDS:
-        return
-    db.remove_reminder(channel_id, owner)
-    db.log_event(user_id, "remind", channel_id, "off", "off")
-    publish_home(client, user_id, f"Turned off reminders in <#{channel_id}>.")
+    db.log_event(user_id, "remind", channel_id, choice, "ok")
+    publish_home(client, user_id, msg)
 
 
 @app.error

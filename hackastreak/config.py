@@ -15,9 +15,9 @@ PINGWORD_CHANNEL_ID = os.getenv("PINGWORD_CHANNEL_ID", "C0AJLGZ73NE")
 # Channel that gets an "alive again" message when the bot starts. Set it empty to turn that off
 ALIVE_CHANNEL_ID = os.getenv("ALIVE_CHANNEL_ID", PINGWORD_CHANNEL_ID)
 
-# When streak reminders are sent, in each person's own timezone
-REMINDER_HOURS = (12, 18, 21)
-REMINDER_TIMES_TEXT = "12:00, 18:00 and 21:00"
+# When streak reminders are sent if someone hasn't picked their own times, in their own timezone
+REMINDER_TIMES = ("12:00", "18:00", "21:00")
+MAX_REMINDER_TIMES = 3
 
 DB_PATH = os.getenv("DB_PATH", "hackastreak.db")
 
