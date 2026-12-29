@@ -61,6 +61,10 @@ def remind_command(client, respond, command, args):
         removed = db.remove_reminder(channel_id, user_id)
         outcome = "off" if removed else "not_on"
         msg = "Your reminders are off in this channel." if removed else "You don't have reminders on in this channel."
+    elif action == "now" and reminders.is_admin(user_id):
+        rows = db.get_channel_reminders(channel_id)
+        outcome = "sent" if rows else "not_on"
+        msg = reminders.send_now(client, rows) if rows else "Nobody has reminders on in this channel."
     else:
         state = "on" if db.get_reminder(channel_id, user_id) else "off"
         outcome = "status"
@@ -79,6 +83,12 @@ def streak_command(ack, respond, command, client):
     user_id = command["user_id"]
     channel_id = command.get("channel_id")
     args = command.get("text", "").split()
+
+    # a leading @ always means a username, so "@help" looks up a user called help
+    if args and args[0].lower() == "help":
+        respond(home.HELP_TEXT)
+        db.log_event(user_id, "help", channel_id)
+        return
 
     if args and args[0].lower() == "remind":
         remind_command(client, respond, command, args[1:])
@@ -191,6 +201,47 @@ def on_remind_add(ack, body, action, client):
     outcome, msg = reminders.enable(client, user_id, channel_id)
     db.log_event(user_id, "remind", channel_id, "on", outcome)
     publish_home(client, user_id, msg)
+
+
+@app.action("remind_admin_open")
+def on_remind_admin_open(ack, body, client):
+    ack()
+    if reminders.is_admin(body["user"]["id"]):
+        client.views_open(trigger_id=body["trigger_id"], view=home.REMIND_MODAL)
+
+
+@app.view("remind_admin_save")
+def on_remind_admin_save(ack, body, view, client):
+    ack()
+    admin = body["user"]["id"]
+    if not reminders.is_admin(admin):
+        return
+    values = view["state"]["values"]
+    user_id = values["user"]["value"]["selected_user"]
+    channel_id = values["channel"]["value"]["selected_conversation"]
+    outcome, msg = reminders.enable(client, user_id, channel_id, actor=admin)
+    db.log_event(admin, "remind", channel_id, f"on for {user_id}", outcome)
+    publish_home(client, admin, msg)
+
+
+@app.action("remind_menu")
+def on_remind_menu(ack, body, action, client):
+    """The menu admins get next to each reminder."""
+    ack()
+    admin = body["user"]["id"]
+    if not reminders.is_admin(admin):
+        return
+    choice, channel_id, owner = action["selected_option"]["value"].split(":")
+    if choice == "off":
+        db.remove_reminder(channel_id, owner)
+        msg = f"Turned off <@{owner}>'s reminders in <#{channel_id}>."
+    else:
+        rows = db.get_channel_reminders(channel_id)
+        if choice == "now":
+            rows = [r for r in rows if r["slack_id"] == owner]
+        msg = reminders.send_now(client, rows)
+    db.log_event(admin, "remind", channel_id, choice, "ok")
+    publish_home(client, admin, msg)
 
 
 @app.action("remind_remove")

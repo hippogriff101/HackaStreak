@@ -12,7 +12,7 @@ CREATE TABLE IF NOT EXISTS users (
 );
 
 -- one row per interaction with the bot
--- kind: lookup | self | set | mention | pingword | remind
+-- kind: lookup | self | set | mention | pingword | remind | help
 CREATE TABLE IF NOT EXISTS events (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     ts         INTEGER NOT NULL,
@@ -100,6 +100,13 @@ def get_reminder(channel_id, slack_id):
         return conn.execute(
             "SELECT * FROM reminders WHERE channel_id = ? AND slack_id = ?", (channel_id, slack_id)
         ).fetchone()
+
+
+def get_channel_reminders(channel_id):
+    with connect() as conn:
+        return conn.execute(
+            "SELECT * FROM reminders WHERE channel_id = ? ORDER BY slack_id", (channel_id,)
+        ).fetchall()
 
 
 def get_reminders(slack_id=None):

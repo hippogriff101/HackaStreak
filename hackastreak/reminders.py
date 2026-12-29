@@ -49,26 +49,53 @@ def can_enable(client, user_id, channel_id, private_hint=False):
     return bool(channel) and channel.get("creator") == user_id
 
 
-def enable(client, user_id, channel_id, private_hint=False):
-    """Turns reminders on and returns (outcome, message for the user)."""
-    if not db.get_username(user_id):
-        return "not_linked", "Link your Hackatime account first with `/hackastreak set <hackatime_username>`."
-    if db.get_reminder(channel_id, user_id):
-        return "already_on", f"Your reminders are already on in <#{channel_id}>."
-    if not can_enable(client, user_id, channel_id, private_hint):
+def find_username(user_id):
+    """Their linked Hackatime username. If there isn't one, Hackatime can look people up by Slack ID."""
+    username = db.get_username(user_id)
+    if username:
+        return username
+    try:
+        code, data = hackatime.get_stats(user_id)
+    except requests.RequestException as e:
+        log.warning("Couldn't look up %s on Hackatime: %s", user_id, e)
+        return None
+    username = data.get("username") if code == 200 else None
+    if username:
+        db.set_username(user_id, username)
+    return username
+
+
+def enable(client, user_id, channel_id, private_hint=False, actor=None):
+    """Turns reminders on and returns (outcome, message for whoever did it).
+
+    actor is the admin setting it up, if they're doing it for someone else.
+    """
+    actor = actor or user_id
+    own = actor == user_id
+    if not can_enable(client, actor, channel_id, private_hint):
         return "not_allowed", "Only this channel's managers can turn on reminders here."
+    if db.get_reminder(channel_id, user_id):
+        return "already_on", f"{'Your' if own else f'<@{user_id}>'} reminders are already on in <#{channel_id}>."
+    if not find_username(user_id):
+        if own:
+            return "not_linked", "Link your Hackatime account first with `/hackastreak set <hackatime_username>`."
+        return "not_linked", (
+            f"Couldn't find a public Hackatime account for <@{user_id}>. "
+            "Ask them to run `/hackastreak set <hackatime_username>` first."
+        )
     try:
         tz = client.users_info(user=user_id)["user"]["tz"]
         ZoneInfo(tz)
     except (SlackApiError, KeyError, ValueError, TypeError) as e:
         log.warning("Couldn't get timezone for %s: %s", user_id, e)
         startup.alert(client, "timezone", f"Couldn't get <@{user_id}>'s timezone: `{e}`")
-        return "error", "Couldn't get your timezone from Slack, so reminders are still off. Try again later."
+        return "error", "Couldn't get the timezone from Slack, so reminders are still off. Try again later."
     try:
         # also proves the bot can post here
         client.chat_postMessage(
             channel=channel_id,
-            text=f"<@{user_id}> turned on streak reminders here, at {config.REMINDER_TIMES_TEXT} their time :fire:",
+            text=f"<@{actor}> turned on streak reminders {'' if own else f'for <@{user_id}> '}here, "
+            f"at {config.REMINDER_TIMES_TEXT} their time :fire:",
         )
     except SlackApiError as e:
         if e.response["error"] in GONE:
@@ -76,7 +103,8 @@ def enable(client, user_id, channel_id, private_hint=False):
         startup.alert(client, "enable", f"Couldn't post in <#{channel_id}>: `{e.response['error']}`")
         return "error", "Couldn't post in that channel, so reminders are still off. Try again later."
     db.add_reminder(channel_id, user_id, tz)
-    return "ok", f"Reminders are on in <#{channel_id}>, at {config.REMINDER_TIMES_TEXT} your time."
+    whose = "your" if own else f"<@{user_id}>'s"
+    return "ok", f"Reminders are on in <#{channel_id}>, at {config.REMINDER_TIMES_TEXT} {whose} time."
 
 
 def due_slot(now):
@@ -165,6 +193,34 @@ def send(client, row, now):
     return status == "done"
 
 
+def failure_reason(e, channel_id, slack_id):
+    """Describes an error, and turns the reminder off if the bot can't post there any more."""
+    if not isinstance(e, SlackApiError):
+        return str(e)
+    reason = e.response["error"]
+    if reason in GONE:
+        db.remove_reminder(channel_id, slack_id)
+        reason += ", so I turned it off"
+    return reason
+
+
+def send_now(client, rows):
+    """Sends reminders straight away, without affecting the scheduled ones. Returns a message for the admin."""
+    sent, failures = 0, []
+    for row in rows:
+        channel, user = row["channel_id"], row["slack_id"]
+        try:
+            now = datetime.now(ZoneInfo(row["tz"]))
+            if send(client, row, now):
+                # they've been told they're done, so skip the rest of today's
+                db.mark_reminder(channel, user, row["last_slot"], done_day=f"{now:%Y-%m-%d}")
+            sent += 1
+        except Exception as e:
+            log.exception("Couldn't send a reminder for %s in %s", user, channel)
+            failures.append(f"• <@{user}> in <#{channel}>: {failure_reason(e, channel, user)}")
+    return "\n".join([f"Sent {sent} reminder{'' if sent == 1 else 's'}."] + failures)
+
+
 def tick(client, utc_now=None):
     utc_now = utc_now or datetime.now(timezone.utc)
     failures = []
@@ -182,13 +238,7 @@ def tick(client, utc_now=None):
                 db.mark_reminder(channel, user, slot, done_day=slot[:10])
         except Exception as e:
             log.exception("Reminder failed for %s in %s", user, channel)
-            reason = str(e)
-            if isinstance(e, SlackApiError):
-                reason = e.response["error"]
-                if reason in GONE:
-                    db.remove_reminder(channel, user)
-                    reason += ", so I turned it off"
-            failures.append(f"• <@{user}> in <#{channel}>: {reason}")
+            failures.append(f"• <@{user}> in <#{channel}>: {failure_reason(e, channel, user)}")
     if failures:
         startup.dm_admins(client, ":warning: *Reminders failed*\n" + "\n".join(failures)[:3000])
 

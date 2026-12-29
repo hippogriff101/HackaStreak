@@ -19,14 +19,22 @@ QUIET_SECONDS = 600
 
 
 def current_commit():
-    """GIT_SHA is baked in by the Docker build. Outside Docker (e.g. on a Pi) ask git."""
+    """The Docker build saves it to a COMMIT file, or takes GIT_SHA. Outside Docker (e.g. on a Pi) ask git."""
     sha = os.getenv("GIT_SHA", "").strip()
     if sha and sha != "unknown":
         return sha
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    try:
+        with open(os.path.join(root, "COMMIT")) as f:
+            sha = f.read().strip()
+        if sha:
+            return sha
+    except OSError:
+        pass
     try:
         out = subprocess.run(
             ["git", "rev-parse", "HEAD"],
-            cwd=os.path.dirname(os.path.abspath(__file__)),
+            cwd=root,
             capture_output=True,
             text=True,
             timeout=5,

@@ -18,12 +18,15 @@ This project is partially vibe-coded as I'm new to requests and stuff, but it's 
 | `/hackastreak` | Shows your own streak (once linked) |
 | `/hackastreak remind on` | Turns on reminders about your streak in a channel you manage |
 | `/hackastreak remind off` | Turns them off |
+| `/hackastreak help` | Shows how to use the bot |
+
+If a username is the same as a command, put an @ in front: `/hackastreak @help`.
 
 Reminders post at 12:00, 18:00 and 21:00 in your Slack timezone. Once Hackatime has counted today towards your streak, the next one says you kept your streak and the rest of that day's are skipped. You can also manage them from the bot's App Home tab. Invite the bot to the channel first. Channel managers come from [Flaron](https://github.com/sadeshmukh/flaron), falling back to the channel's creator.
 
 @mention the bot, or say "hackastreak" in the pingword channel, and it'll react with :eyes_shaking: and send you a message only you can see explaining how to use it.
 
-Admins (set in `.env`) can turn on reminders in any channel, turn off anyone's, and get a DM when something fails. They also get usage stats on the bot's App Home tab: who's using it, how often, recent activity and linked accounts. Mentioning the bot does nothing for admins.
+Admins (set in `.env`) can turn on reminders for anyone in any channel, send them straight away or turn them off from the App Home tab, and get a DM when something fails. They also get usage stats on the bot's App Home tab: who's using it, how often, recent activity and linked accounts. Mentioning the bot does nothing for admins.
 
 Whenever the bot starts it DMs each admin the commit it's running, when it started, and some details about the host and database, and posts "alive again" in the pingword channel (change or disable that with `ALIVE_CHANNEL_ID`).
 
