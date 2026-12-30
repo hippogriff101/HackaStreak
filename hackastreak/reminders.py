@@ -59,20 +59,26 @@ def is_admin(user_id):
     return user_id in config.ADMIN_USER_IDS
 
 
-def can_enable(client, user_id, channel_id, private_hint=False):
-    """private_hint is True when Slack told us the command came from a private channel."""
+def is_hidden(error):
+    """Without groups:read, this is how Slack answers when asked about a private channel."""
+    return error["error"] == "channel_not_found" or (
+        error["error"] == "missing_scope" and error.get("needed") == "groups:read"
+    )
+
+
+def can_enable(client, user_id, channel_id, in_channel=False):
+    """in_channel is True when they ran a command there, so they must be in it."""
     if is_admin(user_id):
         return True
     channel = None
     try:
         channel = client.conversations_info(channel=channel_id)["channel"]
     except SlackApiError as e:
-        # without groups:read, Slack won't tell us about private channels
-        if private_hint and e.response["error"] in ("channel_not_found", "missing_scope"):
-            return True
+        if is_hidden(e.response):
+            return in_channel
         startup.alert(client, "channel_info", f"Couldn't look up <#{channel_id}>: `{e.response['error']}`")
     if channel and channel.get("is_private"):
-        return private_hint
+        return in_channel
 
     try:
         managers = flaron.get_managers(channel_id)
@@ -101,7 +107,7 @@ def find_username(user_id):
     return username
 
 
-def enable(client, user_id, channel_id, private_hint=False, actor=None, times=None):
+def enable(client, user_id, channel_id, in_channel=False, actor=None, times=None):
     """Turns reminders on and returns (outcome, message for whoever did it).
 
     actor is the admin setting it up, if they're doing it for someone else. times is None for the default times.
@@ -115,7 +121,7 @@ def enable(client, user_id, channel_id, private_hint=False, actor=None, times=No
     if row and times and (own or is_admin(actor)):
         change_times(row, times)
         return "times_changed", f"Reminders in <#{channel_id}> are now {at} {whose} time."
-    if not can_enable(client, actor, channel_id, private_hint):
+    if not can_enable(client, actor, channel_id, in_channel):
         return "not_allowed", "Only this channel's managers can turn on reminders here."
     if row:
         return "already_on", f"{'Your' if own else f'<@{user_id}>'} reminders are already on in <#{channel_id}>."
