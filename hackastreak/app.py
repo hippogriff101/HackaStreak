@@ -62,7 +62,7 @@ def remind_command(client, respond, command, args):
         except ValueError as e:
             outcome, msg = "bad_times", str(e)
         else:
-            outcome, msg = reminders.enable(client, user_id, channel_id, channel_name == "privategroup", times=times)
+            outcome, msg = reminders.enable(client, user_id, channel_id, in_channel=True, times=times)
     elif action == "off":
         removed = db.remove_reminder(channel_id, user_id)
         outcome = "off" if removed else "not_on"
@@ -163,7 +163,8 @@ def send_help(client, event, kind):
 
 @app.event("app_mention")
 def on_mention(event, client):
-    if event.get("user") in config.ADMIN_USER_IDS:
+    # other bots can mention us too, and there's nobody to send help to
+    if not event.get("user") or event.get("bot_id") or event["user"] in config.ADMIN_USER_IDS:
         return
     send_help(client, event, "mention")
 
